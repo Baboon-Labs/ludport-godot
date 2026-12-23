@@ -13,6 +13,12 @@ const Store := preload("res://addons/ludport/ludport_store.gd")
 # Made-up player ids, in two halves so that the release check, which looks for real ones, lets them pass.
 const A := "p_0123456789ab" + "cdef01234567"
 const B := "p_fedcba987654" + "321001234567"
+## One area of the map as the server packs it, and pattern() is what is in it. The same as in the C library's test.
+const PACKED := "789ced94410e8420100499f0ff3fef415d983998b8c6de96541d4c44698a96d82322fa74e979202e0ef4b7e5b9f9e8f3dc7c" + \
+	"a4796e3efa3c371f6d9e9b8f3ccfcd479fe7e623cd73f3d1e7b9f968f3dc7ce4796e3efa3c371f699e9b8f3ecfcd479be7e6" + \
+	"23cf73f3d1e7b9f948f3dc7cf4796e3edabcf63b69fe11f87db60f6cb763c93173bbec2f279f5970cedef3d216caf428d3a3" + \
+	"4c8fbcfae1f71091fa2d7da7be5af5497d4d7bca6f8ffbd47fdd5f9cf7ff3ff2fafd425fedbcaf56f657cf7beecb977c3ee3" + \
+	"465fad9cf7d2d74b29fe71a3af2529fb2be7fde9ff9f3fab7f7f000000000000000000000000000000000058980f588b1deb"
 const LIST := "01010123456789ab" + "cdef0123456764fedcba987654" + "321001234567"
 
 var _checks := 0
@@ -54,6 +60,7 @@ func _init() -> void:
 	common_start()
 	budget()
 	errors()
+	room_map()
 	await saved_player()
 	print("%d checks, %d failed" % [_checks, _failed])
 	quit(1 if _failed else 0)
@@ -69,6 +76,8 @@ func bytes_are_everyones() -> void:
 	equal(Wire.event("b", PackedByteArray([0xFB, 0xFF, 1])).hex_encode(), "138162d703fbff01", "raw bytes")
 	equal(Wire.request({"t": "leave"}).hex_encode(), "10e18174856c65617665", "leave")
 	equal(Wire.request({"t": "ping", "n": 5}).hex_encode(), "10e281748470696e67816e05", "ping")
+	equal(Wire.watch(Vector3i(-1, 300, 3)).hex_encode(), "15ffff012c03", "watch")
+	equal(Wire.cells(Vector2i(2, -32768), PackedByteArray([0, 5, 7, 63, 255, 0])).hex_encode(), "16000280000005073fff00", "cells")
 
 
 func reads_the_server() -> void:
@@ -80,6 +89,9 @@ func reads_the_server() -> void:
 	equal(read.call("0300e1826f6ed2"), {"t": "state", "from": "server", "shared": {"on": true}}, "shared")
 	equal(read.call("046483686974f2b005d0"), {"t": "msg", "from": B, "type": "hit", "data": [-5.0, null]}, "msg")
 	equal(read.call("050001e181730164e0"), {"t": "state", "from": "server", "players": {A: {"s": 1.0}, B: {}}}, "states")
+	check(read.call("08fffe00010102789c") == {"t": "area", "at": Vector2i(-2, 1), "part": 1, "parts": 2, "data": PackedByteArray([0x78, 0x9C])}, "area")
+	check(read.call("09640002ffff0005073fff00") == {"t": "cells", "from": B, "at": Vector2i(2, -1), "cells": PackedByteArray([0, 5, 7, 63, 255, 0])}, "cells")
+	check(read.call("090000000000000507") == {"t": "cells", "from": "server", "at": Vector2i(0, 0), "cells": PackedByteArray([0, 5, 7])}, "cells from the server")
 	equal(read.call("06e2817484706f6e67816e05"), {"t": "pong", "n": 5.0}, "pong")
 	equal(read.call("07e183796f7582416c0183416461e18178056480e0"), {
 		"t": "welcome", "you": "Al", "players": {A: {"name": "Ada", "state": {"x": 5.0}}, B: {"name": "", "state": {}}},
@@ -320,3 +332,82 @@ func saved_player() -> void:
 	file.close()
 	equal(again.read()[0], Store.State.UNREADABLE, "a damaged file is not a missing one")
 	DirAccess.remove_absolute(again._path())
+
+
+func pattern(cell: int) -> int:
+	var a := cell & 15
+	var b := cell >> 4 & 15
+	var y := cell >> 8
+	if y >= 20 + (a * b >> 5):
+		return 0
+	return 3 if (a * 7 + b * 3 + y) % 5 == 0 else 1
+
+
+func room_map() -> void:
+	var map := LudportMap.new()
+	var seen := []
+	map.area_loaded.connect(func(x: int, z: int, cells: PackedByteArray) -> void: seen.append(["area", x, z, cells.size()]))
+	map.area_gone.connect(func(x: int, z: int) -> void: seen.append(["gone", x, z]))
+	map.cell_changed.connect(func(x: int, y: int, z: int, value: int, from: String) -> void: seen.append([x, y, z, value, from]))
+	var heard := func() -> Array:
+		var all := seen.duplicate()
+		seen.clear()
+		return all
+	var area := func(x: int, z: int, data := PackedByteArray(), part := 0, parts := 1) -> void:
+		map._receive({"t": "area", "at": Vector2i(x, z), "part": part, "parts": parts, "data": data})
+	var packed := PACKED.hex_decode()
+	map._connected({"write": "anyone", "distance": 6}, false)
+	check(map._next_size(0.0, 2048) == 0 and not map.set_cell(0, 0, 0, 1), "nothing before watch")
+	map.watch(-1, 40, 9)
+	check(map._next_size(0.0, 2048) == 6 and map._take(0.0, 2048).hex_encode() == "15ffff000206", "says where you are")
+	check(map._next_size(0.0, 2048) == 0, "once")
+	area.call(-1, 2, packed.slice(0, 100), 0, 2)
+	check(not map.has(-1, 40), "half an area isn't there")
+	area.call(-1, 2, packed.slice(100), 1, 2)
+	area.call(0, 2)
+	check(heard.call() == [["area", -16, 32, 16384], ["area", 0, 32, 16384]], "two areas")
+	var wrong := 0
+	for cell: int in 16384:
+		if map.get_cell(-16 + (cell & 15), cell >> 8, 32 + (cell >> 4 & 15)) != pattern(cell):
+			wrong += 1
+	check(wrong == 0 and map.get_cell(3, 3, 40) == 0 and map.get_area(-1, 47)[0] == pattern(0), "every cell")
+	check(map.get_cell(0, -1, 40) == 0 and map.get_cell(0, 64, 40) == 0, "above and below")
+	check(map.set_cell(-1, 3, 40, 9) and map.set_cell(-1, 3, 40, 10) and map.set_cell(0, 63, 47, 11), "changes")
+	check(not map.set_cell(0, 64, 40, 1) and not map.set_cell(0, 1, 40, 256) and not map.set_cell(0, 1, 100, 1), "not these")
+	var changed := func(from: String, x: int, bytes: Array) -> void:
+		map._receive({"t": "cells", "from": from, "at": Vector2i(x, 2), "cells": PackedByteArray(bytes)})
+	changed.call(B, -1, [3, 0x8F, 5, 3, 0x8E, 6])
+	check(heard.call() == [[-2, 3, 40, 6, B]] and map.get_cell(-1, 3, 40) == 10, "your newer change stays")
+	check(map._next_size(1.0, 2048) == 8 and map._take(1.0, 2048).hex_encode() == "16ffff0002038f0a", "one area's changes")
+	check(map._take(1.0, 2048).hex_encode() == "16000000023ff00b" and map._next_size(1.0, 2048) == 0, "the other's")
+	changed.call("server", 0, [0x3F, 0xF0, 0])
+	check(heard.call() == [[0, 63, 47, 0, "server"]], "taken back")
+	for i: int in 1000:
+		map.set_cell(i & 15, i >> 8, 32 + (i >> 4 & 15), 7)
+	check(map._next_size(1.01, 2048) == 0, "changes wait for each other")
+	check(map._take(2.0, 2048).size() == 5 + 681 * 3 and map._next_size(2.0, 2048) == 5 + 319 * 3, "many in two messages")
+	map._take(2.0, 2048)
+	# The connection drops: what you see stays, and a change waits for its area.
+	map._connected({"write": "anyone", "distance": 6}, false)
+	map.set_cell(-1, 50, 40, 33)
+	check(map.has(-1, 40) and map._take(3.0, 2048)[0] == 0x15 and map._next_size(3.0, 2048) == 0, "after a dropout")
+	area.call(-1, 2)
+	check(map.get_cell(-1, 50, 40) == 33 and map.get_cell(-1, 0, 40) == 0 and map._next_size(3.0, 2048) == 8, "sent when it is back")
+	map._take(3.0, 2048)
+	heard.call()
+	map.watch(200, 40, 1)
+	map._take(4.0, 2048)
+	check(heard.call() == [["gone", -16, 32], ["gone", 0, 32]] and not map.has(0, 40), "walked away")
+	area.call(0, 2, packed)
+	check(heard.call().is_empty(), "came too late")
+	area.call(12, 2, packed)
+	map.host_only = true
+	check(not map.set_cell(200, 1, 40, 1), "only the host")
+	map._is_host = true
+	check(map.set_cell(200, 60, 40, 1), "the host may")
+	map._connected({"write": "host", "distance": 1}, true)
+	check(not map.has(200, 40) and map._next_changes() == null and map._next_size(9.0, 2048) == 6, "another room")
+	map._take(9.0, 2048)
+	area.call(12, 2, packed.slice(0, 60))
+	area.call(12, 2, PackedByteArray([1, 2, 3]))
+	check(not map.has(200, 40), "a damaged area")

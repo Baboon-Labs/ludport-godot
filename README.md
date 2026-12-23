@@ -4,7 +4,7 @@ Online multiplayer for games made with Godot 4: rooms, players, shared state, ev
 a server of your own. Players in a Godot game share rooms with players of the same game in a browser, on iPhone, Android
 or PSP. Written in GDScript, with nothing to compile. Documentation: [docs.ludport.com](https://docs.ludport.com/sdk/godot/).
 
-**Status: experimental, 0.3.0.** See [Testing](#testing) for what ran where.
+**Status: experimental, 0.4.0.** See [Testing](#testing) for what ran where.
 
 | | |
 | --- | --- |
@@ -14,7 +14,7 @@ or PSP. Written in GDScript, with nothing to compile. Documentation: [docs.ludpo
 
 ## Install
 
-1. Download [0.3.0](https://github.com/Baboon-Labs/ludport-godot/archive/refs/tags/0.3.0.zip) and copy its folder
+1. Download [0.4.0](https://github.com/Baboon-Labs/ludport-godot/archive/refs/tags/0.4.0.zip) and copy its folder
    `addons/ludport` to `addons/ludport` in your project.
 2. Open the project in the Godot editor once, so that it learns the new classes. Without the editor:
    `godot --headless --path . --import`.
@@ -85,7 +85,7 @@ cache when two copies of a new project start at the same moment.
 | `client.join({"room", "update_hz", "send_times", "if_full", "wait_in_line"})` | Answers with `ok`, `room` and `error`. Every option can be left out. `room`: a code to join or create. `update_hz`: how often `set_mine` may send (default 10, up to 60). `send_times`: others can draw you where you are now, see "Cars" below. `"if_full": "another"`: take another room when that one is full. |
 | `room.my_id`, `room.me`, `room.others`, `room.players`, `room.player(id)` | Players have `id`, `name`, `state` and `away` |
 | `room.set_mine(patch)` | Your own state, merged key by key; `null` removes a key |
-| `room.shared`, `room.set_shared(patch)` | State of the whole room, up to 32 KB: round, timer, seed |
+| `room.shared`, `room.set_shared(patch)` | State of the whole room, up to 128 KB: round, timer, seed |
 | `room.send(type, data, to)` | A one-off event to everyone else, or to one player by id; `"host"` is the host |
 | `room.smoothed(player, options)` | That player's state for this frame. Options: `extrapolate_ms`, `angles` (keys in radians), `snap`, `delay_ms`, `now` (see "Cars" below) |
 | `room.ping` | The round trip to the game server in milliseconds, 0 until measured. To show everyone's, let each player share their own with `set_mine` every few seconds |
@@ -105,12 +105,34 @@ seats, and `moved` in games that look farther away for a player who is alone.
 `"send_times": true` (15 updates a second are enough) and draws the others with `room.smoothed(player, {"now": true})`: where
 they are now. A car that hits a wall overshoots for a moment, so leave it off for players on foot.
 
+**Big worlds that players build.** For blocks, tiles or terrain, switch the game's setting `map` on (`"anyone"`, or `"host"`
+when only the host may build). Then `room.map` holds one number from 0 to 255 per cell, 64 cells high, as wide as players
+build, up to 4 MB packed. A player has only the areas around them, 16 x 16 cells each:
+
+```gdscript
+var map := room.map
+map.area_loaded.connect(build_mesh)        # (x, z, cells): the cell at x + a, y, z + b is cells[y * 256 + b * 16 + a]
+map.area_gone.connect(remove_mesh)         # (x, z)
+map.cell_changed.connect(change_mesh)      # (x, y, z, value, from): someone else changed a cell
+
+func _process(_delta):
+	map.watch(floori(player.position.x), floori(player.position.z), 2)   # areas to see each way
+
+map.set_cell(x, y, z, STONE)               # for everyone; you see it at once, so draw it yourself
+```
+
+`map.get_cell(x, y, z)`, `map.has(x, z)` and `map.get_area(x, z)` read. 0 means "nobody changed this": make the ground from a
+fixed seed on every device and store only what players change, with a number of your own for "dug away". A change that the
+server refuses (`MAP_FULL`, `MAP_NOT_ALLOWED`) is taken back with `cell_changed`. In a kept world (setting `worlds`) the map
+is there again next time.
+
 **Values** are numbers, text, `true`, `false`, `null`, lists, dictionaries with text keys, and `PackedByteArray` for raw
 bytes. Numbers arrive as `float`, as with Godot's own JSON: use `int(state.score)` where you need a whole one. A `Vector2`
 can't be sent as it is; send its x and y. **Round** what you send: `snappedf(x, 0.1)` takes a third of the space of a full
 number.
 
-**Limits:** 30 messages and 16 KB a second for each player, 16 KB in one message, and 16 KB of state for each player. The
+**Limits:** 30 messages and 16 KB a second for each player (60 and 32 KB with the setting `fastUpdates`, on Basic and Pro), 16 KB
+in one message, 16 KB of state for each player and 128 KB of shared state. The
 library spreads out what is a little too much and reports `RATE_LIMITED` in `error_received` when it is far too much.
 
 **Dropouts:** the room comes back by itself, as the same player, and sends your state again. Show a "Reconnecting…" label
@@ -210,7 +232,7 @@ Version 0.1.0, 22 and 23 December 2026, against a local Ludport:
 - **Web export with Godot 4.8 in Chrome:** two tabs in one room, and the same player after a reload.
 
 Version 0.2.0, 23 December 2026: all automatic tests on Linux with Godot 4.8 and 4.3. Version 0.3.0 changes only the
-license.
+license. Version 0.4.0 (`room.map`): all automatic tests with Godot 4.5 on Linux, and one map shared with a browser and PSP programs.
 
 Not run yet: a Windows, Android or iOS app, and a Mac app from the export.
 

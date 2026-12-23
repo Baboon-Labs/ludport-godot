@@ -79,6 +79,8 @@ var host := ""
 var shared: Dictionary = {}
 ## The room's limits, from the server: maxPlayers, maxMessagesPerSecond and so on.
 var limits: Dictionary = {}
+## The big world players build together, in games with the setting map; null in others. See [LudportMap].
+var map: LudportMap
 ## Where the room runs: {"id": "eu", "name": "Europe"}.
 var region: Dictionary = {}
 var connection := Connection.CONNECTING
@@ -234,7 +236,7 @@ func set_mine(patch: Dictionary) -> void:
 
 
 ## Merges a patch into the state shared by the whole room; null removes a key. Who may do this is the game's setting
-## sharedWrite: everyone, or only the host. At most 32 KB in all. Not sent while the room is reconnecting.
+## sharedWrite: everyone, or only the host. At most 128 KB in all. Not sent while the room is reconnecting.
 func set_shared(patch: Dictionary) -> void:
 	var clean := _clean("set_shared", patch)
 	if clean.is_empty():
@@ -389,6 +391,7 @@ func _poll(delta: float) -> void:
 		socket.put_packet(ping)
 	_drain()
 	_flush_when_due()
+	_send_map()
 	# For a game that calls set_mine() only when something changed.
 	if not _at_rest and _now_ms() - _stamped_at >= maxf(2.0 * REST_AFTER, 2500.0 * _interval):
 		_send_rest()
@@ -688,6 +691,14 @@ func _drain() -> void:
 		_transmit(_outbox.pop_front())
 
 
+func _send_map() -> void:
+	while map and _welcomed and _outbox.is_empty():
+		var size := map._next_size(_clock, _frame_limit())
+		if size == 0 or not _budget.fits(size, _clock):
+			return
+		_transmit(map._take(_clock, _frame_limit()))
+
+
 func _transmit(frame: PackedByteArray) -> void:
 	_budget.spend(frame.size(), _clock)
 	_counts.sent_messages += 1
@@ -785,6 +796,9 @@ func _receive(frame: PackedByteArray) -> void:
 			state_changed.emit()
 		"msg":
 			message_received.emit(m.from, m.type, m.data)
+		"area", "cells":
+			if map:
+				map._receive(m)
 		"error":
 			_on_error(m)
 
@@ -819,6 +833,13 @@ func _on_welcome(m: Dictionary) -> void:
 	_budget = Budget.new(limits, _frame_limit(), _clock)
 	_welcomed = true
 	_welcome_at = _clock
+	if m.get("map") is Dictionary:
+		if map == null:
+			map = LudportMap.new()
+		map._is_host = m.get("host", "") == my_id
+		map._connected(m.map, arrived)
+	else:
+		map = null
 	connection = Connection.CONNECTED
 	_send_state_again(m.get("host", ""))
 	# What the game changed about its own player while the connection was away.
@@ -874,6 +895,8 @@ func _on_error(m: Dictionary) -> void:
 func _set_host(id: Variant) -> void:
 	if id is String and id != host:
 		host = id
+		if map:
+			map._is_host = is_host
 		host_changed.emit(host)
 
 

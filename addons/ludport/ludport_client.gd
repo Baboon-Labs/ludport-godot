@@ -18,7 +18,7 @@ extends Node
 ## [/codeblock]
 ## Documentation: https://docs.ludport.com/sdk/godot/
 
-const VERSION := "0.3.0"
+const VERSION := "0.4.0"
 const DEFAULT_BASE_URL := "https://api.ludport.com"
 
 const Store := preload("ludport_store.gd")

@@ -13,11 +13,15 @@ const OP_EVENT := 0x04
 const OP_STATES := 0x05
 const OP_MESSAGE := 0x06
 const OP_WELCOME := 0x07
+const OP_AREA := 0x08
+const OP_CHANGED := 0x09
 const OP_REQUEST := 0x10
 const OP_SET_ME := 0x11
 const OP_SET_SHARED := 0x12
 const OP_SEND := 0x13
 const OP_SEND_TO := 0x14
+const OP_WATCH := 0x15
+const OP_CELLS := 0x16
 
 ## State may nest 24 levels, and a welcome puts it a few levels down.
 const MAX_DEPTH := 32
@@ -109,6 +113,24 @@ static func event(type: String, data: Variant, number := -1) -> PackedByteArray:
 	return w.done()
 
 
+## The part of the map around you: area x, area z and distance.
+static func watch(view: Vector3i) -> PackedByteArray:
+	var w := Writer.new(OP_WATCH)
+	w._u16(view.x)
+	w._u16(view.y)
+	w.bytes.append(view.z)
+	return w.done()
+
+
+## Changes to one area of the map, three bytes for each cell: its number in the area (two) and its value.
+static func cells(area: Vector2i, changes: PackedByteArray) -> PackedByteArray:
+	var w := Writer.new(OP_CELLS)
+	w._u16(area.x)
+	w._u16(area.y)
+	w.bytes.append_array(changes)
+	return w.done()
+
+
 ## How many bytes one key adds to a patch, or -1 when its value can't be sent at all.
 static func pair_size(key: String, value: Variant) -> int:
 	var w := Writer.new(0)
@@ -155,6 +177,10 @@ static func read(frame: PackedByteArray, ids: Dictionary) -> Dictionary:
 			while r.left() > 0 and not r.damaged:
 				var id := r.player(ids)
 				players[id] = r.object()
+		OP_AREA:
+			m = {"t": "area", "at": r.area(), "part": r.byte(), "parts": r.byte(), "data": r._take(r.left())}
+		OP_CHANGED:
+			m = {"t": "cells", "from": r.player(ids), "at": r.area(), "cells": r._take(r.left())}
 		_:
 			return {}
 	return {} if r.damaged or r.left() > 0 else m
@@ -318,6 +344,12 @@ class Reader:
 	func _u16() -> int:
 		var high := byte()
 		return high << 8 | byte()
+
+	## x and z of an area, below zero too.
+	func area() -> Vector2i:
+		var x := _u16()
+		var z := _u16()
+		return Vector2i(x - 65536 if x > 32767 else x, z - 65536 if z > 32767 else z)
 
 	func _take(n: int) -> PackedByteArray:
 		if damaged or n > left():

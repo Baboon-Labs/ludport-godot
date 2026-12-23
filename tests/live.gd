@@ -379,6 +379,53 @@ func test_big_state() -> void:
 	await until(func() -> bool: return rooms[1].player(rooms[0].my_id).state.get("ok") == 1.0, "the rest is still sent")
 
 
+func test_building_on_one_map() -> void:
+	var a := (await client("Ada", "LUDPORT_TEST_MAP_PUBLIC_KEY").join({"room": code()})).room
+	var b := (await client("Bo", "LUDPORT_TEST_MAP_PUBLIC_KEY").join({"room": a.code})).room
+	check(a.map != null and a.map.max_distance >= 2 and not a.map.host_only, "the room has a map")
+	a.map.watch(0, 0)
+	await until(func() -> bool: return a.map._loaded.size() == 25, "25 areas")
+	for i: int in 3000:
+		check(a.map.set_cell(i % 50 - 25, i / 1000, i / 50 % 20 - 10, i % 255 + 1), "building")
+	b.map.watch(0, 0)
+	var same := func() -> bool:
+		for i: int in 3000:
+			if b.map.get_cell(i % 50 - 25, i / 1000, i / 50 % 20 - 10) != i % 255 + 1:
+				return false
+		return true
+	await until(same, "Bo sees every cell")
+	var seen := []
+	a.map.cell_changed.connect(func(x: int, y: int, z: int, value: int, from: String) -> void: seen.append([x, y, z, value, from]))
+	b.map.set_cell(-1, 63, -1, 200)
+	await until(func() -> bool: return seen == [[-1, 63, -1, 200, b.my_id]], "Ada sees Bo's change")
+	# A dropout: what Bo builds meanwhile is there afterwards, and so is what Ada builds.
+	await proxy("cut", a)
+	await until(func() -> bool: return a.connection == LudportRoom.Connection.RECONNECTING, "cut")
+	a.map.set_cell(5, 40, 5, 9)
+	await until(func() -> bool: return a.connection == LudportRoom.Connection.CONNECTED, "back", 10.0)
+	b.map.set_cell(6, 40, 5, 10)
+	await until(func() -> bool: return a.map.get_cell(6, 40, 5) == 10 and b.map.get_cell(5, 40, 5) == 9, "the same map again")
+	a.map.watch(2000, -2000)
+	await until(func() -> bool: return a.map.has(2000, -2000) and not a.map.has(0, 0), "far away")
+	a.map.watch(0, 0)
+	await until(func() -> bool: return a.map.get_cell(6, 40, 5) == 10, "home again")
+
+
+func test_only_the_host_builds() -> void:
+	var a := (await client("Ada", "LUDPORT_TEST_HOST_MAP_PUBLIC_KEY").join({"room": code()})).room
+	var b := (await client("Bo", "LUDPORT_TEST_HOST_MAP_PUBLIC_KEY").join({"room": a.code})).room
+	a.map.watch(0, 0)
+	b.map.watch(0, 0)
+	await until(func() -> bool: return a.map.has(0, 0) and b.map.has(0, 0), "both have it")
+	check(not b.map.set_cell(1, 1, 1, 1), "Bo may not")
+	check(a.map.set_cell(1, 1, 1, 1), "Ada may")
+	await until(func() -> bool: return b.map.get_cell(1, 1, 1) == 1, "Bo sees it")
+	a.leave()
+	await until(func() -> bool: return b.is_host and b.map.set_cell(2, 1, 1, 1), "Bo is the host now")
+	var plain := (await client("Cy").join()).room
+	check(plain.map == null, "no map without the setting")
+
+
 func test_join_errors() -> void:
 	equal((await LudportClient.new().join()).error.code, "INVALID_REQUEST", "not in the tree")
 	var c := client()

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+
+New, and nothing changes for a game that doesn't use it:
+
+- `room.map`: a big world that players build together, blocks, tiles or terrain, up to 4 MB. Each player has only the areas
+  around them. For games with the setting `map`.
+
 ## 0.3.0
 
 A new [license](README.md#license). The code is the same as in 0.2.0.
