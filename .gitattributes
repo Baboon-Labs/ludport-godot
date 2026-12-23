@@ -1,0 +1,4 @@
+* text=auto eol=lf
+# A download of a version holds only the add-on, so that it can be unpacked straight into a game.
+/* export-ignore
+/addons !export-ignore
